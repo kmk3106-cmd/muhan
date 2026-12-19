@@ -102,13 +102,19 @@ def _load() -> list[dict]:
     return out
 
 
-def _despike(pts: list[dict], key: str = "total_assets", thr: float = 0.25) -> list[dict]:
+def _despike(pts: list[dict], key: str = "total_assets", thr: float = 0.25,
+             nb: float = 0.10) -> list[dict]:
     """순간 글리치 스냅샷 제거 (MDD·차트 오염 방지).
 
     KIS 응답 순단 등으로 총자산이 한 포인트만 급락/급등했다 즉시 복귀하는 경우
     (예: 2026-06-15 16:29 $8,567 — 앞뒤 30분은 $16,898) MDD가 -49% 등으로 왜곡된다.
-    앞뒤 이웃이 서로 ±10% 이내로 안정적인데 현재 포인트만 이웃 평균에서 thr(25%) 이상
+    앞뒤 이웃이 서로 ±nb 이내로 안정적인데 현재 포인트만 이웃 평균에서 thr 이상
     벗어나면 '일시 글리치'로 보고 제외한다. 원본 JSONL은 보존(읽기 시에만 필터).
+
+    [2026-12-19] MDD 경로는 더 촘촘하게(thr 8% / nb 3%) 본다. 토스 계좌의
+    2026-11-23 22:15 의 9,989달러 (앞뒤 11,455·11,458달러) 가 기본값 25% 문턱을 빠져나가
+    MDD 를 -23.5% → -30.8% 로 부풀렸다. 이웃이 0.03% 차이로 붙어 있는데 한 점만
+    12.8% 빠졌다 즉시 복귀하는 건 시세가 아니라 조회 오류다.
     """
     if len(pts) < 3:
         return pts
@@ -123,7 +129,7 @@ def _despike(pts: list[dict], key: str = "total_assets", thr: float = 0.25) -> l
             continue
         if prev > 0 and nxt > 0:
             base = (prev + nxt) / 2
-            neighbors_stable = abs(prev - nxt) / max(prev, nxt) < 0.10
+            neighbors_stable = abs(prev - nxt) / max(prev, nxt) < nb
             if base > 0 and neighbors_stable and abs(cur - base) / base > thr:
                 continue  # 일시 스파이크 — 제외
         out.append(pts[i])
@@ -390,10 +396,35 @@ def mdd_by_strategy() -> dict:
 
 
 def account_mdd() -> float | None:
-    """공용계좌 총평가자산 곡선 기준 MDD(%). 글리치 스냅샷 제거 후 계산."""
-    pts = _despike(_load())
-    ser = [float(p.get("total_assets") or 0) for p in pts if float(p.get("total_assets") or 0) > 0]
+    """공용계좌(KIS) 총평가자산 곡선 기준 MDD(%). 글리치 스냅샷 제거 후 계산."""
+    return _asset_mdd("total_assets")
+
+
+def _asset_mdd(key: str) -> float | None:
+    """스냅샷의 자산 계열 하나로 MDD(%) 산출. 0 이하 포인트는 '아직 미집계'로 보고 뺀다.
+
+    [주의] 입출금은 보정하지 않는다 — 입금 직후 고점이 잡히거나 출금이 낙폭으로
+    보일 수 있다. _cashflow.json 의 입출금 기록이 계좌 단위로 구분돼 있지 않아
+    계좌별 보정이 불가능하다. 화면에 '입출금 미보정'으로 표기한다.
+    """
+    pts = _despike(_load(), key=key, thr=0.08, nb=0.03)
+    ser = [float(p.get(key) or 0) for p in pts if float(p.get(key) or 0) > 0]
     return _mdd(ser)
+
+
+def nh_mdd() -> float | None:
+    """NH(VR) 계좌 총자산 곡선 MDD(%)."""
+    return _asset_mdd("nh_assets")
+
+
+def toss_mdd() -> float | None:
+    """토스 계좌 총자산 곡선 MDD(%)."""
+    return _asset_mdd("toss_assets")
+
+
+def combined_mdd() -> float | None:
+    """KIS+NH+토스 합산자산 곡선 MDD(%). 셋이 함께 적재된 구간만 값이 있다."""
+    return _asset_mdd("combined_assets")
 
 
 def diagnose(recent_days: int = 14) -> dict:

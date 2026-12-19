@@ -1065,6 +1065,7 @@ function pgDash(){var V=acctView(),a=V.a,au=MET.automation||{},ss=V.ss;
   card(isNH?'기수별 수익률':'전략별 수익률','fa-ranking-star','<div class="bars" id="rbars"></div>')+'</div>';
  h+='<div class="grid">'+card(isNH?'기수 현황':'전략별 성과 요약','fa-table-list',
   '<div id="psum" style="overflow-x:auto"></div>')+'</div>';
+ h+='<div class="grid">'+card('현금 분포','fa-money-bill-wave','<div id="pcash"></div>')+'</div>';
  h+='<div class="grid">'+card('보유 종목','fa-wallet',
   '<div id="phold" style="overflow-x:auto"></div>',
   '<span class="lk" id="holdts" style="color:var(--c2);cursor:default"></span>')+'</div>';
@@ -1079,6 +1080,7 @@ function pgDash(){var V=acctView(),a=V.a,au=MET.automation||{},ss=V.ss;
   '<span class="bdg '+(s.kill_switch?'stop':'run')+'" style="margin-left:8px">'+
   (s.kill_switch?'정지':'운용중')+'</span></div>';}).join('');
  renderSum(ss);renderTr(MET.recent_trades||[]);renderAlert(ss);drawDonut(ss);renderHold(MET.holdings||{});
+ renderCash(MET.cash_breakdown||[]);
  if(isNH&&$('ptr'))$('ptr').innerHTML='<div class="muted">VR 매매 이력은 VR (NH계좌) 메뉴의 예약 원장·체결에서 확인하세요</div>';
  if(isTS&&$('ptr'))$('ptr').innerHTML='<div class="muted">토스 매매 내역은 토스 앱에서 확인하세요 (이 화면은 잔고 조회 전용)</div>';
  if($('sg'))[].forEach.call($('sg').children,function(b){b.onclick=function(){
@@ -1156,6 +1158,29 @@ function renderTr(ts){$('ptr').innerHTML=ts.length?('<table class="tbl"><thead><
  '</span></td><td style="text-align:right">'+t.qty+'</td><td style="text-align:right">'+money(t.price,2)+
  '</td><td style="text-align:right">'+money(t.amount,2)+'</td></tr>';}).join('')+'</tbody></table>'):
  '<div class="muted">매매 내역 없음</div>';cardify($('ptr'));}
+/* 현금 분포 — 계좌 단위 한 줄씩. KIS 는 세 전략이 한 계좌를 같이 써서
+   전략별로 쪼갤 근거가 원장에 없다(그 사실을 줄 아래 설명으로 명시). */
+function renderCash(rows){var el=$('pcash');if(!el)return;
+ if(!rows.length){el.innerHTML='<div class="muted">현금 정보 없음</div>';return;}
+ var tc=0,ta=0;rows.forEach(function(r){tc+=(r.cash||0);ta+=(r.assets||0);});
+ el.innerHTML='<div class="olist">'+rows.map(function(r){
+  var pc=(r.ratio==null?null:Number(r.ratio));
+  var w=(tc>0?Math.round((r.cash||0)/tc*100):0);
+  return '<div class="orow hasd" onclick="this.classList.toggle(\'op\')">'+
+   '<b class="otk" style="min-width:96px">'+esc(r.label)+'</b>'+
+   '<span class="otr">'+(pc==null?'—':pc.toFixed(1)+'%')+'</span>'+
+   '<span class="ods">'+esc(r.note||'')+' · 전체 현금의 '+w+'% · 주식 '+money(r.stock)+'</span>'+
+   '<span class="oqp">'+money(r.cash)+'</span>'+
+   '<span class="oam" style="color:var(--c2)">/ '+money(r.assets)+'</span></div>';}).join('')+
+  '<div class="orow" style="background:var(--bg)">'+
+   '<b class="otk" style="min-width:96px">합계</b>'+
+   '<span class="otr">'+(ta>0?(tc/ta*100).toFixed(1):'0.0')+'%</span>'+
+   '<span class="oqp"><b>'+money(tc)+'</b></span>'+
+   '<span class="oam" style="color:var(--c2)">/ '+money(ta)+'</span></div></div>'+
+  '<div class="muted" style="padding:9px 14px 2px;line-height:1.6">현금 / 계좌총액 순입니다. '+
+  '한국투자는 무한매수법·떨사오팔·종사종팔이 <b>계좌 하나를 공용</b>으로 써서 예수금에 '+
+  '전략 꼬리표가 없습니다 — 전략별 현금은 원장에 존재하지 않는 값이라 넣지 않았습니다. '+
+  'NH는 기수마다 계좌가 따로라 분리됩니다.</div>';}
 function renderHold(h){var its=(ACCT==='nh')?[]:((h&&h.items)||[]).slice();
  var box=$('phold');var tsEl=$('holdts');
  if(tsEl)tsEl.textContent=h&&h.ts?('갱신 '+String(h.ts).replace('T',' ').slice(0,16)):'';
@@ -1806,9 +1831,10 @@ function oTab(i){var box=$('otab');box.innerHTML='<div class="muted">불러오�
   TRD=[].concat.apply([],rs);renderTradesTable();});}}
 function labelOf(k){var s=STRATS.filter(function(x){return x.key===k;})[0];return s?s.label:k;}
 /* ---------- 리스크 / 성과 / 모니터링 / 설정 ---------- */
-function pgRisk(){var a=MET.account||{},ss=MET.strategies||[];
+/* 선택 계좌 관점으로 — '전체' 탭이면 KIS 3전략 + VR 2기수 + 토스 QLD 를 한 표에 */
+function pgRisk(){var V=acctView(),a=V.a,ss=V.ss;
  var h='<div class="kpis">'+
-  kpi('계좌 MDD','fa-arrow-trend-down','r',
+  kpi('계좌 MDD'+(ACCT==='all'?' · 합산':' · '+V.tag),'fa-arrow-trend-down','r',
    (a.mdd_pct==null?'수집중':Number(a.mdd_pct).toFixed(2)+'%'),'','최대낙폭(누적)')+
   kpi('현금 비중','fa-shield-halved','b',
    (a.cash_ratio==null?'—':Number(a.cash_ratio).toFixed(1)+'%'),'','방어 여력')+
@@ -1816,8 +1842,10 @@ function pgRisk(){var a=MET.account||{},ss=MET.strategies||[];
   kpi('정지 전략','fa-circle-pause','n',(MET.automation.total-MET.automation.active)+' 개','','Kill Switch')+'</div>';
  h+='<div class="grid">'+card('전략별 리스크','fa-shield-halved',
   '<div class="tip" style="margin:0 0 10px"><i class="fa-solid fa-circle-info"></i>'+
-  '전략 MDD = (투입원금 + 누적실현손익) 곡선의 최대낙폭입니다. 미실현은 과거 시점 값을 '+
-  '복원할 수 없어 빠져 있어, 물려 있는 종목의 평가손실은 반영되지 않습니다.</div>'+
+  'KIS 전략(무한·떨사·종사) MDD = (투입원금 + 누적실현손익) 곡선 기준 — 미실현은 과거 '+
+  '시점 값을 복원할 수 없어 빠져 있어 물려 있는 종목의 평가손실이 반영되지 않습니다. '+
+  'VR 기수는 2주 주기 (평가금 + Pool) 곡선, 토스는 계좌 총자산 곡선 기준이고 '+
+  '둘 다 입출금을 보정하지 않습니다.</div>'+
   '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>전략</th>'+
   '<th style="text-align:right">투입</th><th style="text-align:right">MDD · 실현</th>'+
   '<th style="text-align:right">수익률</th><th>상태</th></tr></thead><tbody>'+
@@ -2515,6 +2543,8 @@ setInterval(function(){if(PAGE==='dash'||PAGE==='mon')loadAll();},60000);
   if(!kpis||kpis.children.length!==6||!account||ids.some(id=>!document.getElementById(id)))return;
   var cards={};ids.forEach(id=>{cards[id]=document.getElementById(id).closest('.card');});
   if(ids.some(id=>!cards[id]))return;
+  // 현금 분포는 선택 항목 — 없어도 레이아웃이 깨지지 않도록 필수 ids 에 넣지 않는다
+  var cashEl=document.getElementById('pcash');cards.pcash=cashEl?cashEl.closest('.card'):null;
   // Retain all original content. Collect references before changing layout.
   var accountRow=account.parentElement,ks=Array.from(kpis.children),oldChildren=Array.from(page.children);
   var shell=el('div','ws-dashboard');
@@ -2532,6 +2562,7 @@ setInterval(function(){if(PAGE==='dash'||PAGE==='mon')loadAll();},60000);
   var alert=el('div','ws-alert-row');cards.palert.classList.add('ws-alert-card');alert.append(cards.palert);shell.append(alert);
   var activity=el('div','ws-activity');cards.phold.classList.add('ws-holdings');cards.ptr.classList.add('ws-trades');
   // Preserve original table cells and click handlers; only placement changes.
+  if(cards.pcash)activity.append(cards.pcash);
   activity.append(cards.phold,cards.ptr);shell.append(activity);
   var analysis=el('div','ws-analysis-grid');analysis.append(cards.lg2,cards.rbars);
   shell.append(openGroup('ws-analysis','전략별 상세 분석','손익 구성 · 수익률 비교 · 성과 요약',[analysis,cards.psum]));

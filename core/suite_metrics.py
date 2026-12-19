@@ -351,6 +351,78 @@ def _recent_trades(strategy: str, n: int = 12) -> list[dict]:
         return []
 
 
+def _safe_mdd(fn_name: str) -> float | None:
+    """equity_snapshot 의 MDD 함수를 이름으로 호출 (실패해도 화면은 살아야 한다)."""
+    try:
+        from . import equity_snapshot as ES
+        return getattr(ES, fn_name)()
+    except Exception as e:
+        logger.warning(f"[metrics] {fn_name} 실패: {type(e).__name__}: {e}")
+        return None
+
+
+def _vr_mdd() -> dict:
+    """VR 기수별 MDD(%) — weekly_history 의 (평가금 + Pool) 자산곡선 기준.
+
+    VR 은 KIS 전략처럼 '청산 싸이클'이 없어 실현손익 곡선을 만들 수 없다. 대신
+    주기마다 적재되는 weekly_history(eval_amt, pool_start)가 곧 자산 곡선이다.
+    주기가 2주라 포인트가 성기고(기수당 10여 개), pool_start 는 모델 Pool 이라
+    실제 예수금과 차이가 있다 — 추세 파악용이지 정밀값이 아니다.
+    """
+    out: dict = {}
+    try:
+        from strategies.vr import models as VM
+        from .equity_snapshot import _mdd
+        for g in VM.all_gisu():
+            gid = g["id"]
+            try:
+                rows = VM.weekly_rows(gid) if hasattr(VM, "weekly_rows") else VM.weekly_history(gid)
+            except Exception:
+                rows = []
+            mult = max(1, int(g.get("mult") or 1))
+            ser = []
+            for r in sorted(rows, key=lambda x: int(x.get("week_no") or 0)):
+                ev, pool = r.get("eval_amt"), r.get("pool_start")
+                if ev is None or pool is None:
+                    continue                      # 진행중 주기 = 아직 확정 전
+                ser.append((float(ev) + float(pool)) * mult)
+            out[f"vr:{gid}"] = _mdd(ser) if len(ser) >= 2 else None
+    except Exception as e:
+        logger.warning(f"[metrics] _vr_mdd 실패: {type(e).__name__}: {e}")
+    return out
+
+
+def _cash_breakdown(kis: dict, nh: dict, toss: dict) -> list:
+    """현금 분포 — **계좌 단위**로만 쪼갠다.
+
+    [왜 전략별이 아닌가] KIS(한국투자) 는 무한매수법·떨사오팔·종사종팔이
+    계좌 하나(공용)를 같이 쓴다. 예수금은 전략에 꼬리표가 붙어 들어오지 않으므로
+    '전략별 현금'은 원장에 존재하지 않는 값이다. 원금 비율로 안분하면 숫자는
+    나오지만 근거가 없어 넣지 않는다. NH 는 기수마다 계좌가 따로라 분리된다.
+    """
+    out = []
+
+    def row(key, label, cash, assets, note=""):
+        a = float(assets or 0)
+        c = float(cash or 0)
+        out.append({"key": key, "label": label, "cash": round(c, 2),
+                    "assets": round(a, 2), "stock": round(a - c, 2),
+                    "ratio": round(c / a * 100, 2) if a > 0 else None, "note": note})
+
+    row("kis", "한국투자 (공용)", kis.get("cash"), kis.get("total_assets"),
+        "무한매수법·떨사오팔·종사종팔 공용 — 전략별 분리 불가")
+    for a in (nh.get("accounts") or []):
+        gid = str(a.get("gisu") or "")
+        snap = a.get("cash_usd")
+        row(f"vr:{gid}", str(a.get("name") or gid),
+            snap if snap is not None else 0,
+            float(a.get("eval_amt") or 0) + float(snap or 0), "NH · 기수별 계좌")
+    row("toss", "토스증권", toss.get("cash_total"),
+        float(toss.get("eval_total") or 0) + float(toss.get("cash_total") or 0),
+        "QLD 수동모으기")
+    return out
+
+
 def _nh_vr() -> dict:
     """NH(VR) 계좌 스냅샷 + 기수 상태 — vr.db 캐시만 읽음 (NH API 무호출).
 
@@ -392,6 +464,8 @@ def _nh_vr() -> dict:
                 "buy_fx": round(float(s.get("nh_xcg_rt") or 0), 2),
                 "now_fx": round(float(s.get("nh_bse_xcg_rt") or 0), 2),
                 "nh_sourced": bool(rt_nh is not None),
+                # 기수별 실제 예수금 — 현금 분포(계좌 단위 분해)에서 쓴다
+                "cash_usd": round(float(s.get("cash_usd") or 0), 2),
                 "updated_at": s.get("updated_at"),
             })
             total += ev
@@ -409,6 +483,7 @@ def _nh_vr() -> dict:
                           + (ext_krw / fx if fx > 0 and ext_krw else 0.0))
         cash_real = round(cash_real, 2)
         # 기수를 '전략 카드' 형태로 (모델 Pool ×배수 = 계좌 환산 현금 — 모델 기준 표시용)
+        vrmdd = _vr_mdd()
         strategies = []
         pool_total = 0.0
         v_total = 0.0
@@ -447,7 +522,7 @@ def _nh_vr() -> dict:
                 "holdings": ([{"ticker": snap["ticker"], "qty": snap["qty"],
                                "avg_price": snap["avg_price"], "cost": snap["buy_amt"]}]
                              if snap and snap["qty"] else []),
-                "errors": [], "mdd_pct": None,
+                "errors": [], "mdd_pct": vrmdd.get(f"vr:{gid}"),
             })
         tot_assets = round(total + cash_real, 2)      # 평가금 + 실제 현금성 자산
         # 손익은 기수별 NH 순액의 합 → 수익률(=Σ손익÷Σ매입)이 기수별 NH 수익률과 정합
@@ -484,7 +559,7 @@ def _nh_vr() -> dict:
                 "unrealized_pnl": pnl_all,
                 "cash": cash_real,
                 "cash_ratio": round(cash_real / tot_assets * 100, 2) if tot_assets > 0 else None,
-                "mdd_pct": None,
+                "mdd_pct": _safe_mdd("nh_mdd"),
                 "snapshot_at": (accs[0].get("updated_at") if accs else None),
             },
         }
@@ -522,7 +597,7 @@ def _toss_block() -> dict:
             "return_pct": it.get("pnl_rt", 0.0),
             "unrealized_pnl": it.get("pnl", 0.0),
             "eval_amt": it.get("eval_amt", 0.0),
-            "win_rate": None, "cycles": 0, "mdd_pct": None, "errors": [],
+            "win_rate": None, "cycles": 0, "mdd_pct": _safe_mdd("toss_mdd"), "errors": [],
             "holdings_count": 1 if it.get("qty") else 0,
             "holdings": [{"ticker": it.get("ticker"), "qty": it.get("qty"),
                           "avg_price": it.get("avg_price"), "cost": it.get("buy_amt")}],
@@ -543,7 +618,7 @@ def _toss_block() -> dict:
                 "unrealized_pnl": pnl,
                 "cash": cash,
                 "cash_ratio": round(cash / tot * 100, 2) if tot > 0 else None,
-                "mdd_pct": None,
+                "mdd_pct": _safe_mdd("toss_mdd"),
                 "snapshot_at": d.get("ts", ""),
             },
         }
@@ -694,7 +769,9 @@ def build_metrics() -> dict:
         "cash": _cash_all,
         "cash_ratio": (round(_cash_all / (_cash_all + _stock_all) * 100, 2)
                        if (_cash_all + _stock_all) > 0 else None),
-        "mdd_pct": acc_mdd,                          # 통합 MDD는 KIS 시계열 기준(참고값)
+        # 통합 MDD는 합산자산(KIS+NH+토스) 곡선 기준. 셋이 다 적재되기 시작한
+        # 2026-09-30 이후 구간만 유효하므로, 값이 없으면 KIS 시계열로 폴백한다.
+        "mdd_pct": _safe_mdd("combined_mdd") or acc_mdd,
         "snapshot_at": canon.get("updated_at"),
     }
 
@@ -737,4 +814,6 @@ def build_metrics() -> dict:
         "nh": nh,                                        # 17 NH(VR): accounts·strategies·account
         "toss": toss,                                    # 19 토스(조회 전용): items·account·strategies
         "combined": combined,                            # 18 통합(KIS+NH+토스) 계좌 지표 — 전체 탭
+        "cash_breakdown": _cash_breakdown(               # 20 현금 분포 (계좌 단위)
+            {"cash": cash, "total_assets": tot}, nh, toss),
     }
