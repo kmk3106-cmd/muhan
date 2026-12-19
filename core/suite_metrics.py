@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 
 from .strategy_adapters import ADAPTERS, DISPLAY_NAMES
 
 logger = logging.getLogger("trading_suite.metrics")
+
+# 편도 매매수수료율 — 실현손익에서 차감한다. 환경변수로 교체 가능.
+# KIS 해외주식 온라인 기본 0.25% 기준. 실제 적용요율이 다르면 SUITE_FEE_RATE 로 넣는다.
+try:
+    FEE_RATE = float(os.getenv("SUITE_FEE_RATE", "0.0025"))
+except Exception:
+    FEE_RATE = 0.0025
 
 # 전략별 모듈 경로 (settings_store/config/models 재사용)
 _PKG = {k: f"strategies.{k}" for k in ADAPTERS}
@@ -81,30 +89,145 @@ def _invested(strategy: str) -> float:
         return 0.0
 
 
-def _cycles(strategy: str) -> dict:
-    """전략별 실현손익(완료 싸이클): Σprofit, 수익률, 건수, 승률."""
+def _trade_rows(strategy: str) -> list[dict]:
+    """원시 체결 전량 (ticker, cyc, trade_date, side, price, qty, amount).
+
+    전략별 trades 스키마 차이를 흡수한다:
+      - ddsop/jongsa : trades.ticker, trades.cycle_number 보유
+      - infinite     : portfolio_id 만 있어 portfolios 조인으로 ticker 획득, 싸이클 컬럼 없음
+    """
+    from sqlalchemy import text
+    with _engine(strategy).connect() as con:
+        cols = {str(r[1]) for r in con.execute(text("PRAGMA table_info(trades)"))}
+        has_tk, has_cy = "ticker" in cols, "cycle_number" in cols
+        tk = "t.ticker" if has_tk else "p.ticker"
+        cy = "t.cycle_number" if has_cy else "NULL"
+        join = "" if has_tk else " JOIN portfolios p ON p.id = t.portfolio_id"
+        sql = (f"SELECT {tk} AS ticker, {cy} AS cyc, t.trade_date AS trade_date, "
+               f"t.side AS side, t.price AS price, t.qty AS qty, t.amount AS amount "
+               f"FROM trades t{join} ORDER BY t.trade_date, t.id")
+        return [dict(r._mapping) for r in con.execute(text(sql))]
+
+
+def _realized_mavg(strategy: str, fee_rate: float = FEE_RATE) -> dict:
+    """원시 체결 → 이동평균법 실현손익 (수수료 차감).
+
+    [2026-12-19] CycleHistory.profit 을 쓰지 않는 이유
+      ddsop/jongsa worker 의 싸이클 종료 처리는 매도건마다 '그 트렌치의 직전 매수'를
+      원가로 잡는다(matching_buy, trade_date 내림차순 1건). 한 싸이클에서 트렌치가
+      여러 번 회전하면 항상 최근의 싼 매수가 매칭돼, 물려 있는 원가를 빼먹고
+      스윙 차익만 쌓인다 → 하락장에서도 승률 96%·플러스 손익으로 표시됐다.
+      (실측 2026-12-19: 떨사오팔 CycleHistory +$1,781 vs 실제 -$3,830)
+      이동평균법으로 다시 계산하면 잔여 평단이 KIS 매입단가와 소수점 4자리까지
+      일치한다 — 계좌와 정합이 맞는 쪽이 이것이다.
+
+    수수료: 청산된 왕복에만 부과한다. (매도금액 + 매도분 매수원가) × 편도요율.
+      보유분의 매수수수료는 미실현(KIS 평가손익이 이미 예상수수료 차감 순액)에 맡긴다.
+    """
+    rows = _trade_rows(strategy)
+    pos: dict[str, list[float]] = {}          # ticker -> [qty, cost]
+    per_cycle: dict[tuple, float] = {}        # (ticker, cyc) -> 실현손익(수수료 차감)
+    gross = fees = 0.0
+    sells = 0
+    for r in rows:
+        tkr = str(r.get("ticker") or "").upper()
+        if not tkr:
+            continue
+        q = float(r.get("qty") or 0)
+        amt = float(r.get("amount") or 0)
+        if q <= 0:
+            continue
+        st = pos.setdefault(tkr, [0.0, 0.0])
+        if str(r.get("side") or "").lower() == "buy":
+            st[0] += q
+            st[1] += amt
+            continue
+        # 매도: 직전까지의 이동평균 원가로 실현손익 확정
+        avg = (st[1] / st[0]) if st[0] > 0 else 0.0
+        basis = avg * min(q, st[0]) if st[0] > 0 else 0.0
+        fee = (amt + basis) * fee_rate
+        pnl = amt - basis - fee
+        gross += amt - basis
+        fees += fee
+        sells += 1
+        st[1] = max(0.0, st[1] - basis)
+        st[0] = max(0.0, st[0] - q)
+        key = (tkr, r.get("cyc"))
+        per_cycle[key] = per_cycle.get(key, 0.0) + pnl
+    open_pos = {t: {"qty": round(v[0], 4), "cost": round(v[1], 2),
+                    "avg": round(v[1] / v[0], 4) if v[0] > 0 else 0.0}
+                for t, v in pos.items() if v[0] > 0}
+    # 싸이클 컬럼이 없는 전략(infinite)은 싸이클 단위 승률을 낼 수 없다
+    cyc_known = [v for (t, c), v in per_cycle.items() if c is not None]
+    return {"realized": round(gross - fees, 2), "gross": round(gross, 2),
+            "fees": round(fees, 2), "sells": sells, "open": open_pos,
+            "cycle_pnl": cyc_known, "fee_rate": fee_rate}
+
+
+def _unrealized_map() -> dict:
+    """전략별 미실현 평가손익 = KIS 잔고 캐시의 종목 평가손익 합 (KIS 무호출).
+
+    KIS frcr_evlu_pfls_amt 는 예상 수수료·제세금이 차감된 순액이라 그대로 더한다.
+    """
+    out: dict[str, dict] = {}
+    try:
+        from .holdings_cache import load
+        from .ticker_registry import find_owner
+        for it in (load().get("items") or []):
+            owner = find_owner(str(it.get("ticker") or ""))
+            if not owner:
+                continue
+            d = out.setdefault(owner, {"pnl": 0.0, "eval": 0.0, "cost": 0.0})
+            d["pnl"] += float(it.get("pnl") or 0)
+            d["eval"] += float(it.get("eval_amt") or 0)
+            d["cost"] += float(it.get("buy_amt") or 0)
+    except Exception as e:
+        logger.warning(f"[metrics] _unrealized_map 실패: {type(e).__name__}: {e}")
+    return {k: {x: round(y, 2) for x, y in v.items()} for k, v in out.items()}
+
+
+def _cycles(strategy: str, unreal: dict | None = None) -> dict:
+    """전략 손익: 실현(이동평균·수수료차감) + 미실현 = 총손익, 원금 대비 수익률."""
+    inv = _invested(strategy)
     try:
         from sqlalchemy import select
         from sqlalchemy.orm import Session
         models = _imp(strategy, "models")
         CH = models.CycleHistory
         with Session(_engine(strategy)) as s:
-            rows = s.execute(select(CH.profit, CH.total_buy_amount)).all()
-        profit = round(sum(float(p or 0) for p, _ in rows), 2)
-        buy = sum(float(b or 0) for _, b in rows)
-        inv = _invested(strategy)
-        # 수익률: 투입금액 기준(없으면 매수금액 기준 폴백)
-        base = inv if inv > 0 else buy
-        pct = round(profit / base * 100, 2) if base > 0 else 0.0
-        wins = sum(1 for p, _ in rows if float(p or 0) > 0)
-        win_rate = round(wins / len(rows) * 100, 1) if rows else None
-        return {"realized": profit, "realized_pct": pct, "cycles": len(rows),
-                "win_rate": win_rate, "invested": inv, "ok": True}
+            ch = s.execute(select(CH.profit, CH.total_buy_amount)).all()
+        mv = _realized_mavg(strategy)
+        realized = mv["realized"]
+        u = unreal or {}
+        unreal_pnl = float(u.get("pnl") or 0.0)
+        total = round(realized + unreal_pnl, 2)
+        base = inv if inv > 0 else sum(float(b or 0) for _, b in ch)
+        pct = (lambda v: round(v / base * 100, 2) if base > 0 else 0.0)
+        # 승률: 재계산된 싸이클별 실현손익 기준. 싸이클 컬럼이 없으면 CycleHistory 폴백.
+        cp = mv["cycle_pnl"]
+        if cp:
+            win_rate = round(sum(1 for v in cp if v > 0) / len(cp) * 100, 1)
+            cycles = len(cp)
+        else:
+            cycles = len(ch)
+            wins = sum(1 for p, _ in ch if float(p or 0) > 0)
+            win_rate = round(wins / cycles * 100, 1) if cycles else None
+        return {"realized": realized, "realized_pct": pct(realized),
+                "unrealized": round(unreal_pnl, 2), "unrealized_pct": pct(unreal_pnl),
+                "total_pnl": total, "realized_pct_legacy": None,
+                "realized_gross": mv["gross"], "fees": mv["fees"],
+                "fee_rate": mv["fee_rate"], "sells": mv["sells"],
+                "realized_pct_total": pct(total),
+                "ch_profit": round(sum(float(p or 0) for p, _ in ch), 2),
+                "cycles": cycles, "win_rate": win_rate, "invested": inv, "ok": True}
     except Exception as e:
         # 조용히 0/None 으로 표시되면 원인 파악이 어렵다 — 로그로 남기고 ok=False 표시
         logger.warning(f"[metrics] _cycles({strategy}) 실패: {type(e).__name__}: {e}")
-        return {"realized": None, "realized_pct": None, "cycles": 0,
-                "win_rate": None, "invested": _invested(strategy), "ok": False}
+        return {"realized": None, "realized_pct": None, "unrealized": None,
+                "unrealized_pct": None, "total_pnl": None, "realized_pct_total": None,
+                "realized_gross": None, "fees": None, "fee_rate": FEE_RATE, "sells": 0,
+                "ch_profit": None, "cycles": 0,
+                "win_rate": None, "invested": inv, "ok": False}
 
 
 def _holdings(strategy: str) -> dict:
@@ -464,8 +587,9 @@ def build_metrics() -> dict:
 
     per = []
     realized_all = 0.0
+    unreal_map = _unrealized_map()                     # 전략별 미실현 (KIS 잔고 캐시)
     for k in strategies:
-        cy = _cycles(k)
+        cy = _cycles(k, unreal_map.get(k))
         hd = _holdings(k)
         er = _errors(k)
         if cy.get("realized") is not None:
@@ -475,8 +599,15 @@ def build_metrics() -> dict:
             "display_name": DISPLAY_NAMES.get(k, k),
             "kill_switch": er["kill_switch"],
             "invested": cy.get("invested", 0.0),       # 투입금액(시드합)
-            "realized_pnl": cy["realized"],            # 전략누적손익(실현)
-            "return_pct": cy["realized_pct"],          # 전략수익률
+            "realized_pnl": cy["realized"],            # 실현손익(이동평균·수수료차감)
+            "realized_pct": cy.get("realized_pct"),    # 실현만 원금 대비
+            "unrealized_pnl": cy.get("unrealized"),    # 미실현 평가손익(KIS 순액)
+            "total_pnl": cy.get("total_pnl"),          # 총손익 = 실현 + 미실현
+            "return_pct": cy.get("realized_pct_total"),# 전략수익률(총손익 ÷ 원금)
+            "fees": cy.get("fees"),                    # 차감한 누적 매매수수료
+            "fee_rate": cy.get("fee_rate"),            # 적용 편도 수수료율
+            "realized_gross": cy.get("realized_gross"),# 수수료 차감 전 실현손익
+            "ch_profit": cy.get("ch_profit"),          # (참고) 옛 CycleHistory 합계
             "win_rate": cy.get("win_rate"),            # 승률
             "cycles": cy["cycles"],
             "holdings_count": hd["count"],             # 보유종목수

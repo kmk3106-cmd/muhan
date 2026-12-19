@@ -1032,7 +1032,8 @@ function pgDash(){var V=acctView(),a=V.a,au=MET.automation||{},ss=V.ss;
       ((MET.nh.v_total&&MET.nh.eval_total)?((MET.nh.eval_total/MET.nh.v_total*100).toFixed(1)+'%'):'—'),'',
       '평가 '+money(MET.nh.eval_total)+' / V '+money(MET.nh.v_total))
    : kpi('실현손익'+(isAll?' · KIS':''),'fa-circle-check',((a.realized_pnl||0)>=0?'g':'r'),
-      ((a.realized_pnl||0)>=0?'+':'')+money(a.realized_pnl),((a.realized_pnl||0)>=0?'up':'down'),'완료 싸이클 누적'))+
+      ((a.realized_pnl||0)>=0?'+':'')+money(a.realized_pnl),((a.realized_pnl||0)>=0?'up':'down'),
+      '청산분 누적 · 수수료 차감'))+
   kpi((isNH?'Pool 비중':'현금 비중'),'fa-money-bill-wave','n',
    (a.cash_ratio==null?'—':Number(a.cash_ratio).toFixed(1)+'%'),'',
    (isNH?'Pool ':'현금 ')+money(a.cash))+
@@ -1128,14 +1129,20 @@ function renderSum(ss){
    '<td style="text-align:right">'+sP(s.return_pct)+'</td>'+
    '<td>'+esc(String(s.cyc_end||'').replace(/(\d{4})(\d{2})(\d{2})/,'$1.$2.$3'))+'</td></tr>';}).join('')+
    '</tbody></table>';cardify($('psum'));return;}
+ /* 손익을 실현·미실현으로 쪼개 보여준다. 수익률 = (실현+미실현) ÷ 원금 */
  $('psum').innerHTML='<table class="tbl"><thead><tr><th>전략명</th>'+
- '<th style="text-align:right">원금</th><th style="text-align:right">누적손익</th>'+
+ '<th style="text-align:right">원금</th><th style="text-align:right">실현</th>'+
+ '<th style="text-align:right">미실현</th><th style="text-align:right">총손익</th>'+
  '<th style="text-align:right">수익률</th><th style="text-align:right">승률</th>'+
  '<th style="text-align:right">보유</th><th>상태</th></tr></thead><tbody>'+
  ss.map(function(s,i){var isVr=String(s.strategy||'').indexOf('vr:')===0;
+ var tp=(s.total_pnl!=null?s.total_pnl:(isVr?s.unrealized_pnl:s.realized_pnl));
  return '<tr><td><span class="dn8"><i style="background:'+PAL[i%5]+
  '"></i><b>'+esc(s.display_name)+'</b></span></td><td style="text-align:right">'+money(s.invested)+
- '</td><td style="text-align:right">'+(isVr?sM(s.unrealized_pnl)+'<span style="color:var(--c2);font-size:calc(10px*var(--ts-fs,1))"> 평가</span>':sM(s.realized_pnl))+
+ '</td><td style="text-align:right">'+(isVr?'<span class="muted">—</span>':sM(s.realized_pnl))+
+ '</td><td style="text-align:right">'+sM(s.unrealized_pnl)+
+ '</td><td style="text-align:right"><b>'+sM(tp)+'</b>'+
+ (s.fees>0?'<span style="color:var(--c2);font-size:calc(10px*var(--ts-fs,1))"> 수수료 '+money(s.fees)+' 차감</span>':'')+
  '</td><td style="text-align:right">'+
  sP(s.return_pct)+'</td><td style="text-align:right">'+(s.win_rate==null?'—':s.win_rate.toFixed(1)+'%')+
  '</td><td style="text-align:right">'+s.holdings_count+'종목</td><td><span class="bdg '+
@@ -1818,20 +1825,31 @@ function pgRisk(){var a=MET.account||{},ss=MET.strategies||[];
   '</tbody></table></div>')+'</div>';
  $('page').innerHTML=h;cardifyAll();}
 function pgPerf(){var ss=MET.strategies||[];
- var h='<div class="tip"><i class="fa-solid fa-rotate"></i>종료된 싸이클의 손익·거래내역입니다. '+
-  '진행중 싸이클은 종료 후 집계됩니다.</div>'+
-  '<div class="grid">'+card('전략별 실현손익','fa-chart-line',
+ var fr=0;ss.forEach(function(s){if(s.fee_rate)fr=s.fee_rate;});
+ var h='<div class="tip"><i class="fa-solid fa-rotate"></i>실현손익은 원시 체결을 이동평균법으로 '+
+  '계산하고 매매수수료'+(fr?'(편도 '+(fr*100).toFixed(3)+'%)':'')+'를 차감한 값입니다. '+
+  '수익률 = (실현+미실현) ÷ 투입원금.</div>'+
+  '<div class="grid">'+card('전략별 손익','fa-chart-line',
   '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>전략</th>'+
   '<th style="text-align:right">투입원금</th><th style="text-align:right">실현손익</th>'+
+  '<th style="text-align:right">수수료</th><th style="text-align:right">미실현</th>'+
+  '<th style="text-align:right">총손익</th>'+
   '<th style="text-align:right">수익률</th><th style="text-align:right">승률</th>'+
   '<th style="text-align:right">완료 싸이클</th></tr></thead><tbody>'+ss.map(function(s){
   return '<tr><td><b>'+esc(s.display_name)+'</b></td><td style="text-align:right">'+money(s.invested)+
-  '</td><td style="text-align:right">'+sM(s.realized_pnl)+'</td><td style="text-align:right">'+
+  '</td><td style="text-align:right">'+sM(s.realized_pnl)+
+  '</td><td style="text-align:right" class="muted">'+(s.fees?'-'+money(s.fees):'—')+
+  '</td><td style="text-align:right">'+sM(s.unrealized_pnl)+
+  '</td><td style="text-align:right"><b>'+sM(s.total_pnl)+'</b></td><td style="text-align:right">'+
   sP(s.return_pct)+'</td><td style="text-align:right">'+(s.win_rate==null?'—':s.win_rate.toFixed(1)+
   '%')+'</td><td style="text-align:right">'+s.cycles+'회</td></tr>';}).join('')+
   '</tbody></table></div>')+'</div>';
+ /* 아래 싸이클별 표는 각 전략 DB의 원장(cycle_history) 그대로다. 매도건마다 '직전 매수가'로
+    원가를 잡아 물려 있는 원가가 빠지므로 위의 실현손익 합계와 일치하지 않는다. */
  ss.forEach(function(s){h+='<div class="grid">'+card('싸이클별 손익 · '+esc(s.display_name),
-  'fa-rotate','<div id="cyc_'+s.strategy+'"><div class="muted">싸이클 불러오는 중…</div></div>')+'</div>';});
+  'fa-rotate','<div class="tip" style="margin:0 0 10px"><i class="fa-solid fa-triangle-exclamation">'+
+  '</i>전략 원장 기준(직전 매수가 매칭)이라 위 실현손익과 합이 다릅니다. 계좌와 맞는 값은 위 표입니다.</div>'+
+  '<div id="cyc_'+s.strategy+'"><div class="muted">싸이클 불러오는 중…</div></div>')+'</div>';});
  $('page').innerHTML=h;cardifyAll();
  ss.forEach(function(s){fetch('/'+s.strategy+'/api/cycles').then(function(r){return r.json();})
   .then(function(d){var it=(d&&d.items)||[];var sm=(d&&d.summary)||{};
