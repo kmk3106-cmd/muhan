@@ -1815,8 +1815,11 @@ function pgRisk(){var a=MET.account||{},ss=MET.strategies||[];
   kpi('총 노출','fa-chart-pie','a',money(a.total_assets-a.cash>0?a.total_assets-a.cash:0),'','주식 평가분')+
   kpi('정지 전략','fa-circle-pause','n',(MET.automation.total-MET.automation.active)+' 개','','Kill Switch')+'</div>';
  h+='<div class="grid">'+card('전략별 리스크','fa-shield-halved',
+  '<div class="tip" style="margin:0 0 10px"><i class="fa-solid fa-circle-info"></i>'+
+  '전략 MDD = (투입원금 + 누적실현손익) 곡선의 최대낙폭입니다. 미실현은 과거 시점 값을 '+
+  '복원할 수 없어 빠져 있어, 물려 있는 종목의 평가손실은 반영되지 않습니다.</div>'+
   '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>전략</th>'+
-  '<th style="text-align:right">투입</th><th style="text-align:right">MDD</th>'+
+  '<th style="text-align:right">투입</th><th style="text-align:right">MDD · 실현</th>'+
   '<th style="text-align:right">수익률</th><th>상태</th></tr></thead><tbody>'+
   ss.map(function(s){return '<tr><td><b>'+esc(s.display_name)+'</b></td><td style="text-align:right">'+
   money(s.invested)+'</td><td style="text-align:right">'+(s.mdd_pct==null?'수집중':

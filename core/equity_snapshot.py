@@ -333,33 +333,59 @@ def series(max_points: int = 400) -> dict:
 
 
 def _mdd(series: list[float]) -> float | None:
-    """최대낙폭(%) — peak 대비 최대 하락. 데이터 부족/peak<=0 시 None."""
+    """최대낙폭(%) — peak 대비 최대 하락. 데이터 부족/peak<=0 시 None.
+
+    **자산 곡선(항상 양수)에만 쓸 것.** 손익 곡선처럼 0을 넘나드는 계열을 넣으면
+    낙폭이 -100% 를 넘는 무의미한 값이 나온다 (2026-12-19 교정 전 종사종팔 -147.36%).
+    방어적으로 -100% 아래로는 내려가지 않게 자른다.
+    """
     if len(series) < 2:
         return None
     peak = series[0]
     worst = 0.0
+    seen = False
     for v in series:
         if v > peak:
             peak = v
         if peak > 0:
+            seen = True
             dd = (v - peak) / peak * 100.0
             if dd < worst:
                 worst = dd
-    return round(worst, 2)
+    if not seen:
+        return None
+    return round(max(worst, -100.0), 2)
 
 
 def mdd_by_strategy() -> dict:
-    """전략별 MDD(%) — 누적 실현손익 곡선 기준 (실현기준, 데이터 누적 시)."""
-    pts = _load()
+    """전략별 MDD(%) — (투입원금 + 누적실현손익) 자산곡선 기준.
+
+    [2026-12-19 교정] 이전에는 '누적 실현손익' 곡선을 그대로 _mdd 에 넣었다.
+    손익 곡선은 음수가 될 수 있고 0을 넘나들어, peak 가 작을 때 낙폭이
+    -100% 를 훌쩍 넘었다 (종사종팔 -147.36%). 낙폭은 자산 곡선에서만 뜻이
+    있으므로 투입원금을 더해 자산 곡선으로 만든 뒤 계산한다.
+
+    곡선은 _equity.jsonl 이 아니라 체결 원장에서 매번 다시 만든다. 스냅샷에는
+    옛 계산법(CycleHistory)으로 적재된 값이 섞여 있어 교정 시점에 가짜 절벽이
+    생기기 때문이다. 미실현은 과거 시점 값을 복원할 수 없어 빠진다(실현 기준).
+    """
+    from .strategy_adapters import ADAPTERS
+    from .suite_metrics import realized_series, _invested
     res: dict = {}
-    if len(pts) < 2:
-        return res
-    keys = set()
-    for p in pts:
-        keys |= set((p.get("realized") or {}).keys())
-    for k in keys:
-        ser = [float((p.get("realized") or {}).get(k) or 0) for p in pts]
-        res[k] = _mdd(ser)
+    for k in ADAPTERS:
+        try:
+            ser = realized_series(k)
+            if len(ser) < 2:
+                res[k] = None
+                continue
+            base = _invested(k)
+            if base <= 0:                       # 원금을 모르면 낙폭률을 낼 수 없다
+                res[k] = None
+                continue
+            res[k] = _mdd([base + v for _, v in ser])
+        except Exception as e:
+            logger.warning(f"[equity_snapshot] mdd({k}) 실패: {type(e).__name__}: {e}")
+            res[k] = None
     return res
 
 

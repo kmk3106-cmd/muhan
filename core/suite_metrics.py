@@ -164,6 +164,43 @@ def _realized_mavg(strategy: str, fee_rate: float = FEE_RATE) -> dict:
             "cycle_pnl": cyc_known, "fee_rate": fee_rate}
 
 
+def realized_series(strategy: str, fee_rate: float = FEE_RATE) -> list[tuple[str, float]]:
+    """일자별 누적 실현손익 곡선 [(YYYYMMDD, 누적손익), ...] — MDD 산출용.
+
+    _realized_mavg 와 같은 이동평균 계산을 날짜별로 누적만 남긴 것.
+    매수만 있었던 날도 직전 누적값으로 기록해 곡선이 끊기지 않게 한다.
+    _equity.jsonl 과 달리 체결 원장에서 매번 다시 만들므로, 과거에 적재된
+    옛 계산법 값에 오염되지 않는다.
+    """
+    pos: dict[str, list[float]] = {}
+    cum = 0.0
+    out: dict[str, float] = {}
+    try:
+        rows = _trade_rows(strategy)
+    except Exception as e:
+        logger.warning(f"[metrics] realized_series({strategy}) 실패: {type(e).__name__}: {e}")
+        return []
+    for r in rows:
+        tkr = str(r.get("ticker") or "").upper()
+        day = str(r.get("trade_date") or "")
+        q = float(r.get("qty") or 0)
+        amt = float(r.get("amount") or 0)
+        if not tkr or not day or q <= 0:
+            continue
+        st = pos.setdefault(tkr, [0.0, 0.0])
+        if str(r.get("side") or "").lower() == "buy":
+            st[0] += q
+            st[1] += amt
+        else:
+            avg = (st[1] / st[0]) if st[0] > 0 else 0.0
+            basis = avg * min(q, st[0]) if st[0] > 0 else 0.0
+            cum += amt - basis - (amt + basis) * fee_rate
+            st[1] = max(0.0, st[1] - basis)
+            st[0] = max(0.0, st[0] - q)
+        out[day] = round(cum, 2)
+    return sorted(out.items())
+
+
 def _unrealized_map() -> dict:
     """전략별 미실현 평가손익 = KIS 잔고 캐시의 종목 평가손익 합 (KIS 무호출).
 
