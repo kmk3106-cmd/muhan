@@ -752,19 +752,47 @@ body.ws-v3{background:#f4f5f3;color:#23372e;font-family:'Noto Sans KR','Malgun G
    기능·데이터·열 구성 무변경. 표는 같은 마크업을 카드로 '읽히게만' 바꾼다.
    롤백: 이 블록 제거 (cardify() 가 붙인 data-l 은 CSS 없이는 아무 효과 없음). */
 
-/* (1) 제 칸에 안 들어가는 넓은 표 → 항목 카드. 전환 판단은 fitTables() 가 실측으로 한다
-   (.rcard 가 붙은 표에만 적용되므로 들어가는 표는 그대로 표로 남는다). */
+/* (1) 제 칸에 안 들어가는 넓은 표 → 한 레코드 한 줄. 탭하면 그 줄만 전체 칸으로 펼쳐진다.
+   전환 판단은 fitTables() 가 실측으로 한다(.rcard 가 붙은 표에만 적용).
+
+   [2026-12-20 스크롤 렉 수정] 예전에는 모든 칸을 세로로 쌓아 한 행이 621px 였다.
+   보유 9종목 = 5,926px / 최근 체결 = 3,502px / 성과 요약 = 3,412px 라서 대시보드
+   전체가 12,150px(폴드 15화면)이 됐고, 그 긴 문서를 폰이 매 프레임 칠하느라
+   스크롤이 끊겼다. 접힘 한 줄 + content-visibility 로 화면 밖 행은 아예 레이아웃·
+   페인트에서 빠진다. 값은 하나도 안 버리고 탭하면 그대로 다 나온다. */
 .tbl.rcard thead{display:none}
-.tbl.rcard,.tbl.rcard tbody,.tbl.rcard tr,.tbl.rcard td{display:block;width:auto}
-.tbl.rcard tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:12px 14px;
- border:1px solid var(--line);border-radius:11px;background:var(--card);padding:15px 16px;margin:0 0 10px}
+.tbl.rcard,.tbl.rcard tbody{display:block;width:auto}
+.tbl.rcard tr{display:flex;align-items:center;gap:9px;width:auto;min-height:44px;
+ border:1px solid var(--line);border-radius:10px;background:var(--card);
+ padding:10px 12px;margin:0 0 7px;cursor:pointer;
+ content-visibility:auto;contain-intrinsic-size:auto 46px}
 .tbl.rcard tr:hover{background:var(--card)}
-.tbl.rcard td{border:0!important;padding:0!important;text-align:left!important;min-width:0;overflow-wrap:anywhere}
-.tbl.rcard td:first-child{grid-column:1/-1;padding-bottom:11px!important;
+.tbl.rcard td{display:none;border:0!important;padding:0!important;min-width:0;
+ text-align:left!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ font-size:calc(11px*var(--ts-fs,1))}
+/* 접힘 줄에 남기는 칸: 앞 3칸 + 핵심 수치 한 칸(cardify 가 .kc 로 표시) */
+.tbl.rcard td:nth-child(-n+3),.tbl.rcard td.kc{display:block}
+.tbl.rcard td:first-child{flex:1 1 34%;font-size:calc(12px*var(--ts-fs,1))}
+.tbl.rcard td:first-child br,.tbl.rcard td:first-child span{display:none}
+/* 2번 칸(전략 등 긴 글)만 줄어들게 두고, 3번 칸(수량 같은 숫자)은 안 깎이게 고정.
+   둘 다 줄어들게 두면 '500' 이 '5…' 로 잘려서 값이 틀려 보인다. */
+.tbl.rcard td:nth-child(2){flex:0 1 auto;min-width:0;color:var(--c2)}
+.tbl.rcard td:nth-child(3){flex:0 0 auto;color:var(--c2)}
+.tbl.rcard td.kc{flex:0 0 auto;margin-left:auto;text-align:right!important;
+ font-weight:600;font-size:calc(12px*var(--ts-fs,1))}
+/* 펼침 — 예전 카드 모양 그대로 */
+.tbl.rcard tr.op{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+ gap:12px 14px;padding:14px 15px;align-items:start}
+.tbl.rcard tr.op td{display:block;white-space:normal;overflow:visible;overflow-wrap:anywhere;
+ margin-left:0;text-align:left!important;font-weight:400}
+.tbl.rcard tr.op td:first-child{grid-column:1/-1;padding-bottom:10px!important;
  border-bottom:1px solid var(--line)!important;font-size:calc(13px*var(--ts-fs,1))}
-.tbl.rcard td:not(:first-child)[data-l]::before{content:attr(data-l);display:block;color:var(--c2);
- font-weight:500;letter-spacing:0;margin-bottom:4px;font-size:calc(10px*var(--ts-fs,1))}
-@media(max-width:380px){.tbl.rcard tr{grid-template-columns:minmax(0,1fr)}}
+.tbl.rcard tr.op td:first-child br{display:block}
+.tbl.rcard tr.op td:first-child span{display:inline}
+.tbl.rcard tr.op td[data-l]:not(:first-child)::before{content:attr(data-l);display:block;
+ color:var(--c2);font-weight:500;letter-spacing:0;margin-bottom:3px;
+ font-size:calc(10px*var(--ts-fs,1))}
+@media(max-width:380px){.tbl.rcard tr.op{grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}}
 
 /* (2) 알림: 최근 2건만 펼치고 나머지는 접기 (renderAlert) */
 .almore>summary{cursor:pointer;list-style:none;padding:11px 14px;color:var(--c1);min-height:40px;
@@ -1101,21 +1129,41 @@ function cardify(box){/* 표의 thead 라벨을 각 td 의 data-l 로 복사해 
  var t=(box&&box.tagName==='TABLE')?box:(box&&box.querySelector?box.querySelector('table.tbl'):null);
  if(!t)return;
  var hs=[].map.call(t.querySelectorAll('thead th'),function(th){return (th.textContent||'').trim();});
+ /* 접힘 한 줄에 같이 보여줄 '핵심 수치' 칸을 고른다. 끝 칸을 쓰면 보유 종목에서
+    수익률(₩)('—' 인 KIS 행)이 잡혀서 라벨 우선순위로 찾는다. 못 찾으면 끝 칸. */
+ var kp=['수익률($)','수익률','총손익','평가손익','금액','상태'],ki=-1;
+ for(var q=0;q<kp.length&&ki<0;q++)ki=hs.indexOf(kp[q]);
+ if(ki<0)ki=hs.length-1;
  if(hs.length){[].forEach.call(t.querySelectorAll('tbody tr'),function(tr){
-  [].forEach.call(tr.children,function(td,i){if(hs[i])td.setAttribute('data-l',hs[i]);});});}
+  [].forEach.call(tr.children,function(td,i){if(hs[i])td.setAttribute('data-l',hs[i]);
+   td.classList.toggle('kc',i===ki);});});}
  fitTables();
  /* V3 어댑터(enhance)가 렌더 직후 카드를 다른 칸으로 옮긴다 → 옮겨진 폭으로 한 프레임 뒤 재측정 */
  if(typeof requestAnimationFrame==='function')requestAnimationFrame(fitTables);}
 function cardifyAll(root){var r=root||document.getElementById('page');if(!r)return;
  [].forEach.call(r.querySelectorAll('table.tbl'),function(t){cardify(t);});}
 function fitTables(){/* 표가 제 칸에 안 들어갈 때만 카드로 바꾼다. 항상 '표 기준 폭'으로 재서
- 되돌리기도 되므로 창을 넓히면 자동으로 표로 복귀한다(임의 브레이크포인트 없음). */
- [].forEach.call(document.querySelectorAll('table.tbl'),function(t){
-  var p=t.parentElement;if(!p)return;
-  t.classList.remove('rcard');
-  if(t.scrollWidth>p.clientWidth+1)t.classList.add('rcard');});}
-if(typeof window!=='undefined'){var _ftT=null;
- window.addEventListener('resize',function(){clearTimeout(_ftT);_ftT=setTimeout(fitTables,150);});}
+ 되돌리기도 되므로 창을 넓히면 자동으로 표로 복귀한다(임의 브레이크포인트 없음).
+ 표마다 '지우기→재기'를 번갈아 하면 표 수만큼 강제 리플로우가 걸리므로
+ 전부 지우고 → 전부 재고 → 전부 붙이는 3단계로 나눈다(리플로우 1회). */
+ var ts=[].slice.call(document.querySelectorAll('table.tbl'));
+ ts.forEach(function(t){t.classList.remove('rcard');});
+ var need=ts.map(function(t){var p=t.parentElement;
+  return p?(t.scrollWidth>p.clientWidth+1):false;});
+ ts.forEach(function(t,i){if(need[i])t.classList.add('rcard');});}
+if(typeof window!=='undefined'){var _ftT=null,_ftW=window.innerWidth;
+ window.addEventListener('resize',function(){
+  /* 폰은 스크롤할 때 주소창이 접히고 펴지며 resize 가 계속 뜬다. fitTables 는 모든 표의
+     scrollWidth 를 강제로 재는 레이아웃 작업이라(표 3개에 ~13ms) 그때마다 프레임이 깨졌다.
+     폭이 그대로면 = 주소창이 움직인 것뿐이니 건너뛴다. */
+  if(window.innerWidth===_ftW)return;
+  _ftW=window.innerWidth;clearTimeout(_ftT);_ftT=setTimeout(fitTables,150);});
+ /* 접힌 한 줄 탭 → 그 줄만 전체 칸으로. 행마다 핸들러를 달지 않고 위임으로 받는다. */
+ document.addEventListener('click',function(e){
+  var tr=e.target.closest?e.target.closest('table.tbl.rcard tbody tr'):null;
+  if(!tr)return;
+  if(window.getSelection&&String(window.getSelection()))return;  /* 글자 선택 중이면 무시 */
+  tr.classList.toggle('op');});}
 function renderSum(ss){
  if(ACCT==='nh'){  /* VR 기수 전용 표: V·밴드·Pool·평가 */
   $('psum').innerHTML='<table class="tbl"><thead><tr><th>기수</th><th>주차</th>'+
@@ -2518,7 +2566,17 @@ $('hamb').onclick=function(){$('sb').classList.toggle('open');$('scrim').classLi
 $('scrim').onclick=function(){$('sb').classList.remove('open');$('scrim').classList.remove('show');};
 $('refresh').onclick=function(){SER=null;loadAll();};
 buildNav();tick();setInterval(tick,1000);loadAll();
-setInterval(function(){if(PAGE==='dash'||PAGE==='mon')loadAll();},60000);
+/* 60초 자동 새로고침. 다만 #page 를 통째로 다시 그리므로 읽는 중에 터지면 스크롤이
+   튀어 '렉'처럼 느껴진다 → 스크롤 중이거나 탭이 숨겨져 있으면 미뤘다가 조용해지면 한다.
+   줄을 펼쳐 둔 게 있어도 다시 그리면 닫히므로 미룬다. */
+var _lastScroll=0;
+window.addEventListener('scroll',function(){_lastScroll=Date.now();},{passive:true});
+setInterval(function(){
+ if(PAGE!=='dash'&&PAGE!=='mon')return;
+ if(document.hidden)return;
+ if(Date.now()-_lastScroll<1500)return;
+ if(document.querySelector('table.tbl.rcard tbody tr.op'))return;
+ loadAll();},60000);
 </script>
 <!-- TS_V3_FOOT_START -->
 <script id="ts-workspace-js">/* V3 presentation adapter. Load AFTER the original app script.
