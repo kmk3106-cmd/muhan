@@ -300,15 +300,22 @@ def series(max_points: int = 400) -> dict:
             arr.append(round(rv / b * 100, 2) if b > 0 else 0.0)
         sret[k] = arr
     points = est_pts + real_pts
-    # ── 과거 합산(KIS+NH+토스) 복원분 병합: 오늘 이전 날짜는 복원 일별값을 쓰고,
-    #    오늘은 실측 스냅샷(30분)을 그대로 둔다. 복원분은 est=True 로 표시해 화면에서 구분한다.
+    # ── 과거 합산 복원분 병합: 실측이 없는 날짜만 채운다.
+    #
+    # [2026-12-20 수정] 예전에는 오늘 이전의 실측 combined 를 전부 None 으로 지우고
+    # 복원값으로 갈아끼웠다. 그런데 복원분은 NH 가 없어(has='K' 또는 'KT') $21k~$54k 인데
+    # 실측은 KNT 라 $270k~$201k 다. 그래서 전체 탭 그래프가 바닥에 깔렸다가 오늘
+    # +270% 수직으로 치솟았다. 2026-09-30 부터 82일치 KNT 실측이 멀쩡히 있는데
+    # 그걸 버리고 NH 빠진 복원값을 그리고 있었던 것.
+    # 이제 실측이 있는 날짜는 실측을 쓰고, 복원분은 빈 날짜에만 넣는다.
     try:
         today = _now_kst().strftime("%Y%m%d")
-        bf = [r for r in backfill_rows() if str(r.get("date") or "") < today and r.get("combined")]
+        real_days = {str(p.get("ts") or "")[:10].replace("-", "")
+                     for p in points if p.get("combined_assets")}
+        bf = [r for r in backfill_rows()
+              if str(r.get("date") or "") < today and r.get("combined")
+              and str(r.get("date")) not in real_days]
         if bf:
-            for p in points:
-                if str(p.get("ts") or "")[:10].replace("-", "") < today:
-                    p["combined_assets"] = None          # 과거는 복원값으로 대체
             merged = [{
                 "ts": f"{r['date'][:4]}-{r['date'][4:6]}-{r['date'][6:]}T23:59:59",
                 "total_assets": float(r.get("kis") or 0),

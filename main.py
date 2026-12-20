@@ -961,8 +961,21 @@ function krwParen(n){var fx=Number((window.MET||{}).fx||0);
 function fxNote(){var fx=Number((window.MET||{}).fx||0);
  return fx>0?('환율 '+Number(fx).toLocaleString(undefined,
   {minimumFractionDigits:2,maximumFractionDigits:2})+'원'):'';}
+/* 합산(전체 탭) 그래프에 쓸 점. '지금과 같은 계좌 구성'인 점만 남긴다.
+   has 는 그 점에 들어간 계좌(K=한국투자, N=NH, T=토스).
+
+   [2026-12-20] 구성이 다른 점을 한 선에 섞으면 계좌가 합류한 날 자산이 폭증한 것처럼
+   보인다 — 실제로 토스 합류일에 +54%, NH 합류일에 +270% 수직 상승으로 그려졌다.
+   자산이 늘어난 게 아니라 '세는 범위'가 바뀐 것뿐이라 한 선에 두면 안 된다. */
+function combPts(){
+ var a=((SER&&SER.points)||[]).filter(function(p){return p.combined_assets!=null;});
+ if(!a.length)return a;
+ var cur=a[a.length-1].has||'';
+ return cur?a.filter(function(p){return (p.has||'')===cur;}):a;}
+/* 소수 자릿수를 주면 그만큼 '항상' 찍는다. 최대 자릿수만 주던 탓에 끝자리 0이 떨어져
+   $2,423.40 이 $2,423.4, $45.10 이 $45.1 로 나왔다(금액이 틀려 보임). */
 function money(n,d){return (n==null||n==='')?'—':'$'+Number(n).toLocaleString(undefined,
- {maximumFractionDigits:d==null?0:d});}
+ {minimumFractionDigits:d==null?0:d,maximumFractionDigits:d==null?0:d});}
 function sM(n){if(n==null)return '<span style="color:#9aa3b2">—</span>';
  return '<span class="'+(n>=0?'up':'dn')+'">'+(n>=0?'+':'-')+'$'+
  Number(Math.abs(n)).toLocaleString(undefined,{maximumFractionDigits:0})+'</span>';}
@@ -1080,7 +1093,7 @@ function pgDash(){var V=acctView(),a=V.a,au=MET.automation||{},ss=V.ss;
    return '<button class="sgb'+(r===R1?' on':'')+'">'+r+'</button>';}).join('')+'</div>');
  h+='<div class="grid g-3-1">'+
   card(isTS?'토스 자산 추이':(isNH?'VR 주차별 추이':(isAll?('전체 자산 추이 (KIS+NH+토스)'+
-   (SER&&SER.points?(function(){var c=SER.points.filter(function(x){return x.combined_assets!=null;});
+   (SER&&SER.points?(function(){var c=combPts();
      if(!c.length)return '';var dd=Math.max(1,Math.round((new Date(c[c.length-1].ts)-new Date(c[0].ts))/864e5));
      return ' <span style="font-size:calc(10.5px*var(--ts-fs,1));color:var(--c2)">· 기록 '+dd+'일</span>';})():'')):'KIS 자산 추이')),
    isTS?'fa-building-columns':(isNH?'fa-scale-balanced':'fa-chart-area'),
@@ -1431,7 +1444,7 @@ function drawLine(){var w=$('cw1');if(!w)return;
     합산값은 2026-09-30 적재분부터 있어 그 이전 점은 제외한다 (KIS 단독값과 섞으면 축이 뒤틀린다) */
  var useComb=(ACCT==='all');
  if(useComb){
-  var cp=(SER.points||[]).filter(function(p){return p.combined_assets!=null;});
+  var cp=combPts();
   if(cp.length<2){
    w.innerHTML='<div class="empty"><i class="fa-solid fa-chart-area"></i>'+
     '<div class="t">전체 합산 추이 수집중 ('+cp.length+'개)</div>'+
@@ -1439,7 +1452,7 @@ function drawLine(){var w=$('cw1');if(!w)return;
     'KIS 추이는 <b>KIS 탭</b>에서 바로 볼 수 있습니다.</div></div>';return;}
  }
  if(C1){C1.destroy();C1=null;}w.innerHTML='<canvas id="c1"></canvas>';
- var n=dDays(R1),p=(useComb?SER.points.filter(function(x){return x.combined_assets!=null;}):SER.points);
+ var n=dDays(R1),p=(useComb?combPts():SER.points);
  var last=new Date(p[p.length-1].ts),cut=new Date(last-n*864e5);
  /* 기록 기간이 짧으면 긴 구간 버튼을 눌러도 같은 그림이 나온다 → 어떤 버튼이 의미 있는지 표시 */
  var spanD=Math.max(0,(last-new Date(p[0].ts))/864e5);
@@ -2609,7 +2622,7 @@ setInterval(function(){
   var heading=el('section','ws-heading');var intro=el('div');intro.append(el('span','ws-overline','PORTFOLIO WORKSPACE'),el('h1','','투자 현황'),el('p','','자산의 흐름과 전략의 상태를 한눈에 확인하세요.'));heading.append(intro);accountRow.classList.add('ws-account');heading.append(accountRow);shell.append(heading);
   var main=el('div','ws-main');var wealth=el('section','ws-wealth');
   var wealthTop=el('div','ws-wealth-top');ks[0].classList.add('ws-main-asset');ks[2].classList.add('ws-main-return');wealthTop.append(ks[0],ks[2]);wealth.append(wealthTop);
-  var context=el('p','ws-chart-context');context.textContent=window.ACCT==='all'?'KIS + NH + 토스 합산 · 과거분은 증권사 기록에서 역산 · 세로선은 계좌가 합산에 들어온 시점':window.ACCT==='toss'?'토스 계좌 잔고 · 매매는 토스 앱 자동모으기 (조회 전용)':window.ACCT==='nh'?'VR 기수별 평가금과 밴드(라오어식) · 위 버튼으로 기수 선택':'일별 마지막 자산 기록 · 입출금 발생일 함께 표시';wealth.append(context);
+  var context=el('p','ws-chart-context');context.textContent=window.ACCT==='all'?'한국투자 + NH + 토스 합산 · 세 계좌가 모두 기록된 구간만 그린다 — 계좌가 합류하며 범위가 바뀐 구간은 자산이 뛴 것처럼 보여서 뺀다':window.ACCT==='toss'?'토스 계좌 잔고 · 매매는 토스 앱 자동모으기 (조회 전용)':window.ACCT==='nh'?'VR 기수별 평가금과 밴드(라오어식) · 위 버튼으로 기수 선택':'일별 마지막 자산 기록 · 입출금 발생일 함께 표시';wealth.append(context);
   cards.cw1.classList.add('ws-wealth-chart');wealth.append(cards.cw1);
   var supporting=el('div','ws-supporting');[ks[3],ks[4],ks[5]].forEach(k=>supporting.append(k));wealth.append(supporting);main.append(wealth);
   var rail=el('aside','ws-rail');var state=el('section','ws-operation');
