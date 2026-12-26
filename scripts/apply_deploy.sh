@@ -191,15 +191,27 @@ nohup "$VENV/bin/python" main.py > app.log 2>&1 &
 # 기동 시 4개 서브앱 lifespan(스케줄러 등록·초기 동기화)이 먼저 돌아
 # 포트 바인딩까지 1분 안팎 걸린다. 바인딩될 때까지 대기(최대 180초).
 echo "[7/7] 헬스체크 (기동 대기)"
+# 대시보드에 Basic 인증이 걸려 있으면 헬스체크도 자격을 실어야 200 이 나온다.
+# (SUITE_PASS 미설정 = 인증 미적용 → 아래 배열이 비어 기존과 동일하게 동작)
+AUTHF=/root/trading_suite_state/suite_auth.env
+[ -f "$AUTHF" ] && . "$AUTHF"
+CURL_AUTH=()
+[ -n "${SUITE_PASS:-}" ] && CURL_AUTH=(-u "${SUITE_USER:-admin}:${SUITE_PASS}")
+
+# /healthz 는 인증 예외 경로라 자격 없이도 기동 여부를 확인할 수 있다.
 for i in $(seq 1 30); do
-    code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/ || echo 000)
-    [ "$code" = "200" ] && { echo "  기동 확인 (약 $((i*6))초)"; break; }
+    hz=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/healthz || echo 000)
+    [ "$hz" = "200" ] && { echo "  기동 확인 (약 $((i*6))초)"; break; }
     sleep 6
 done
-ic=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/infinite/dashboard || echo 000)
-dc=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/ddsop/dashboard || echo 000)
-jc=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/jongsa/dashboard || echo 000)
-vc=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/vr/ || echo 000)
+code=$(curl -s "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" http://localhost:8000/ || echo 000)
+ic=$(curl -s "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" http://localhost:8000/infinite/dashboard || echo 000)
+dc=$(curl -s "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" http://localhost:8000/ddsop/dashboard || echo 000)
+jc=$(curl -s "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" http://localhost:8000/jongsa/dashboard || echo 000)
+vc=$(curl -s "${CURL_AUTH[@]}" -o /dev/null -w "%{http_code}" http://localhost:8000/vr/ || echo 000)
+if [ "$code" = "401" ]; then
+    echo "  주의: 401 — $AUTHF 의 자격과 서버 환경변수가 다를 수 있습니다."
+fi
 echo "  / -> $code  /infinite/dashboard -> $ic  /ddsop/dashboard -> $dc  /jongsa/dashboard -> $jc  /vr -> $vc"
 if [ "$code" = "200" ] && [ "$ic" = "200" ] && [ "$dc" = "200" ] && [ "$jc" = "200" ]; then
     echo "DONE - trading_suite 기동 OK (롤백본: $BAK)"

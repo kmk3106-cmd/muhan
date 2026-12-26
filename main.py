@@ -119,6 +119,23 @@ except Exception as _e:
     logger.warning(f"[suite] 백테스트 마운트 실패(계속 진행): {type(_e).__name__}: {_e}")
 
 
+# 대시보드 접근 제어 (HTTP Basic). 마운트된 sub-app 요청도 부모 미들웨어를 먼저
+# 통과하므로 이 한 줄로 전체 엔드포인트가 보호된다. SUITE_PASS 미설정 시에는
+# 인증을 걸지 않고(fail-open) 기존과 동일하게 동작한다. 매매 스케줄러는 워커
+# 함수를 프로세스 안에서 직접 호출하므로 이 경로와 무관하다.
+try:
+    from core.auth import install as _install_auth
+    _install_auth(app)
+except Exception as _e:
+    logger.error(f"[suite] 접근제어 설치 실패(인증 없이 계속): {type(_e).__name__}: {_e}")
+
+
+@app.get("/healthz")
+def healthz():
+    """인증 없이 통과하는 기동 확인용 프로브 (배포 스크립트·모니터링)."""
+    return {"ok": True}
+
+
 class BudgetBody(BaseModel):
     total_usd: float
 

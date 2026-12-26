@@ -17,7 +17,8 @@ pip install -q -r requirements.txt
 
 nohup "$VENV/bin/python" main.py > app.log 2>&1 &
 sleep 3
-if curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/ | grep -q 200; then
+# /healthz 는 Basic 인증 예외 경로 — 자격 없이 기동 여부만 확인한다.
+if curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/healthz | grep -q 200; then
     echo "OK - http://$(hostname -I | awk '{print $1}'):8000/  (탭: 무한매수법 / 떨사오팔)"
 else
     echo "Started (app.log 확인)"
